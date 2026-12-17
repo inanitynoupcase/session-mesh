@@ -1,0 +1,32 @@
+{
+  "name": "session-mesh",
+  "version": "0.1.0",
+  "description": "Headless multi-agent session index, incremental PostgreSQL 17 transcript store + full-text search, async LISTEN/NOTIFY mailbox, fenced leases, and direct prompt driver across Antigravity Desktop and Claude Code.",
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/inanitynoupcase/session-mesh.git"
+  },
+  "keywords": [
+    "antigravity",
+    "claude-code",
+    "multi-agent",
+    "postgresql",
+    "orchestration",
+    "cli"
+  ],
+  "bin": {
+    "session-mesh": "src/cli.mjs"
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "test:unit": "node --test tests/unit.test.mjs"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "dependencies": {
+    "pg": "8.23.1"
+  }
+}
