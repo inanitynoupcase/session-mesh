@@ -193,7 +193,9 @@ function formatPgSummaryOutput(sessionId, s, counts, errRows) {
 }
 
 async function cmdDoctor(flags) {
-  const agyRoot = agyDriver.resolveAgyRoot();
+  const agyRoots = agyDriver.resolveAgyRoots();
+  const existingAgyRoots = agyRoots.filter((r) => fs.existsSync(r));
+  const isAcp = Boolean(process.env.ANTIGRAVITY_APP_DATA_DIR && !process.env.ANTIGRAVITY_CSRF_TOKEN);
   const claudeRoot = claudeDriver.resolveClaudeRoot();
   const pgConfigured = hasPgConfig();
   let pgStatus = { configured: pgConfigured, reachable: false, migrations: [], error: null };
@@ -240,7 +242,9 @@ async function cmdDoctor(flags) {
     postgresql: pgStatus,
     drivers: {
       antigravity: {
-        rootExists: fs.existsSync(agyRoot),
+        rootExists: existingAgyRoots.length > 0,
+        roots: existingAgyRoots,
+        runtime: isAcp ? 'acp' : 'desktop',
         lsLiveReachable: Array.isArray(lsConvs),
         lsCount: Array.isArray(lsConvs) ? lsConvs.length : 0,
       },
@@ -255,7 +259,7 @@ async function cmdDoctor(flags) {
   printOut(flags, report, [
     `Node       : ${report.node} (${report.platform})`,
     `PG17       : configured=${pgStatus.configured} reachable=${pgStatus.reachable}${pgStatus.serverVersion ? ` v${pgStatus.serverVersion}` : ''}${pgStatus.migrations.length ? ` migrations=[${pgStatus.migrations.join(',')}]` : ''}${pgStatus.error ? ` err=${pgStatus.error}` : ''}`,
-    `Antigravity: root=${report.drivers.antigravity.rootExists} lsLive=${report.drivers.antigravity.lsLiveReachable} (${report.drivers.antigravity.lsCount} tabs)`,
+    `Antigravity: root=${report.drivers.antigravity.rootExists} (${existingAgyRoots.length} root(s), runtime=${report.drivers.antigravity.runtime}) lsLive=${report.drivers.antigravity.lsLiveReachable} (${report.drivers.antigravity.lsCount} tabs)`,
     `Claude Code: root=${report.drivers.claudeCode.rootExists} cli=${report.drivers.claudeCode.cliAvailable}${report.drivers.claudeCode.cliVersion ? ` (${report.drivers.claudeCode.cliVersion})` : ''}`,
   ]);
 }

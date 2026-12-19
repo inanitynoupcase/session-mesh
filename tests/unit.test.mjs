@@ -14,6 +14,7 @@ import {
   discoverAgySessions,
   readAgyIncremental,
   readAgySnapshot,
+  resolveAgyRoots,
 } from '../src/drivers/antigravity.mjs';
 import {
   discoverClaudeSessions,
@@ -337,4 +338,63 @@ test('cli parser, ref parsing, caller identity binding, and antigravity prompt g
       ),
     /Direct prompt injection into existing Antigravity Desktop GUI sessions/,
   );
+});
+
+test('antigravity resolveAgyRoots handles ACP app data dir, dedupe, and single-root override', async () => {
+  const tmpAppData = fs.mkdtempSync(path.join(os.tmpdir(), 'session-mesh-acp-'));
+  const tmpOverride = fs.mkdtempSync(path.join(os.tmpdir(), 'session-mesh-ovr-'));
+  try {
+    const extId = 'acpconv1-test-5678';
+    const logDir = path.join(tmpAppData, 'brain', extId, '.system_generated', 'logs');
+    fs.mkdirSync(logDir, { recursive: true });
+    const tPath = path.join(logDir, 'transcript.jsonl');
+    fs.writeFileSync(
+      tPath,
+      JSON.stringify({
+        step_index: 0,
+        source: 'USER_EXPLICIT',
+        type: 'USER_INPUT',
+        created_at: '2026-12-20T00:00:00Z',
+        content: '<USER_REQUEST>\nHello from ACP\n</USER_REQUEST>',
+      }) + '\n',
+      'utf8',
+    );
+
+    const acpEnv = { ANTIGRAVITY_APP_DATA_DIR: tmpAppData };
+    const roots = resolveAgyRoots(acpEnv);
+    const expectedAcpBrain = path.resolve(tmpAppData, 'brain');
+    const expectedDefaultAcp = path.resolve(os.homedir(), '.gemini', 'antigravity-acp', 'brain');
+    const expectedDefaultDesktop = path.resolve(os.homedir(), '.gemini', 'antigravity', 'brain');
+    assert.deepEqual(roots, [expectedAcpBrain, expectedDefaultAcp, expectedDefaultDesktop]);
+
+    // Dedupe when ANTIGRAVITY_APP_DATA_DIR matches default antigravity-acp root
+    const dedupRoots = resolveAgyRoots({
+      ANTIGRAVITY_APP_DATA_DIR: path.join(os.homedir(), '.gemini', 'antigravity-acp'),
+    });
+    assert.deepEqual(dedupRoots, [expectedDefaultAcp, expectedDefaultDesktop]);
+
+    // SESSION_MESH_AGY_ROOT keeps strict single-root isolation
+    const isolated = resolveAgyRoots({
+      SESSION_MESH_AGY_ROOT: tmpOverride,
+      ANTIGRAVITY_APP_DATA_DIR: tmpAppData,
+    });
+    assert.deepEqual(isolated, [path.resolve(tmpOverride)]);
+
+    // Discovery, incremental read, and snapshot pass assertSafeWithinRoot against ACP brain
+    const found = await discoverAgySessions({ includeLs: false, filterPrefix: extId, env: acpEnv });
+    assert.equal(found.length, 1);
+    assert.equal(found[0].sessionId, `agy:${extId}`);
+    assert.equal(found[0].rootDir, expectedAcpBrain);
+
+    const inc = readAgyIncremental(found[0], { offsetBytes: 0, env: acpEnv });
+    assert.equal(inc.changed, true);
+    assert.equal(inc.steps.length, 1);
+    assert.equal(inc.steps[0].content, 'Hello from ACP');
+
+    const snap = readAgySnapshot(found[0], { mode: 'steps', stepsLimit: 5, env: acpEnv });
+    assert.ok(snap.wrapped.includes(`<untrusted src="agy:${extId}"`));
+  } finally {
+    fs.rmSync(tmpAppData, { recursive: true, force: true });
+    fs.rmSync(tmpOverride, { recursive: true, force: true });
+  }
 });

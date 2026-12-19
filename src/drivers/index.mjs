@@ -76,8 +76,22 @@ export async function resolveSessionDescriptor(ref, { client = null, includeLs =
     if (res.rows.length === 1) {
       const r = res.rows[0];
       if (r.driver === 'antigravity') {
+        let rootDir = null;
+        if (r.source_path) {
+          const srcResolved = path.resolve(r.source_path);
+          const srcCmp = process.platform === 'win32' ? srcResolved.toLowerCase() : srcResolved;
+          for (const candidate of agy.resolveAgyRoots(env)) {
+            const rootResolved = path.resolve(candidate);
+            const rootCmp = process.platform === 'win32' ? rootResolved.toLowerCase() : rootResolved;
+            const sep = path.sep;
+            if (srcCmp === rootCmp || srcCmp.startsWith(rootCmp.endsWith(sep) ? rootCmp : rootCmp + sep)) {
+              rootDir = rootResolved;
+              break;
+            }
+          }
+        }
         return {
-          ...agy.buildAgyDescriptor(r.external_id, { env }),
+          ...agy.buildAgyDescriptor(r.external_id, { env, rootDir }),
           workspace: r.workspace,
           title: r.title,
           runState: r.run_state,

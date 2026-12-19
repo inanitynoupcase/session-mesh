@@ -22,7 +22,33 @@ export function resolveAgyRoot(env = process.env) {
   if (env.SESSION_MESH_AGY_ROOT) {
     return path.resolve(env.SESSION_MESH_AGY_ROOT);
   }
+  if (env.ANTIGRAVITY_APP_DATA_DIR) {
+    return path.join(path.resolve(env.ANTIGRAVITY_APP_DATA_DIR), 'brain');
+  }
   return path.join(os.homedir(), '.gemini', 'antigravity', 'brain');
+}
+
+export function resolveAgyRoots(env = process.env) {
+  if (env.SESSION_MESH_AGY_ROOT) {
+    return [path.resolve(env.SESSION_MESH_AGY_ROOT)];
+  }
+  const candidates = [];
+  if (env.ANTIGRAVITY_APP_DATA_DIR) {
+    candidates.push(path.join(path.resolve(env.ANTIGRAVITY_APP_DATA_DIR), 'brain'));
+  }
+  candidates.push(path.join(os.homedir(), '.gemini', 'antigravity-acp', 'brain'));
+  candidates.push(path.join(os.homedir(), '.gemini', 'antigravity', 'brain'));
+
+  const seen = new Set();
+  const roots = [];
+  for (const c of candidates) {
+    const resolved = path.resolve(c);
+    const key = process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    roots.push(resolved);
+  }
+  return roots;
 }
 
 async function callConversationService(method, payload, env = process.env, timeoutMs = 4000) {
@@ -104,17 +130,29 @@ export function parseAgyEntries(entries, { env = process.env, maxContentChars = 
   return { steps, metadata: {} };
 }
 
-export function buildAgyDescriptor(externalId, { env = process.env, lsMeta = null } = {}) {
+export function buildAgyDescriptor(externalId, { env = process.env, lsMeta = null, rootDir = null } = {}) {
   if (!VALID_ID_RE.test(String(externalId || ''))) {
     throw new Error(`Invalid Antigravity conversation ID: '${externalId}'`);
   }
-  const rootDir = resolveAgyRoot(env);
-  const sourcePath = path.join(rootDir, externalId, '.system_generated', 'logs', 'transcript.jsonl');
+  let effectiveRoot = rootDir ? path.resolve(rootDir) : null;
+  if (!effectiveRoot) {
+    for (const candidate of resolveAgyRoots(env)) {
+      const candidatePath = path.join(candidate, externalId, '.system_generated', 'logs', 'transcript.jsonl');
+      if (fs.existsSync(candidatePath)) {
+        effectiveRoot = candidate;
+        break;
+      }
+    }
+  }
+  if (!effectiveRoot) {
+    effectiveRoot = resolveAgyRoot(env);
+  }
+  const sourcePath = path.join(effectiveRoot, externalId, '.system_generated', 'logs', 'transcript.jsonl');
   return {
     sessionId: `${DRIVER_PREFIX}${externalId}`,
     driver: DRIVER_NAME,
     externalId,
-    rootDir,
+    rootDir: effectiveRoot,
     sourcePath,
     title: lsMeta?.title || '',
     runState: lsMeta?.runState || '',
@@ -125,7 +163,7 @@ export function buildAgyDescriptor(externalId, { env = process.env, lsMeta = nul
 }
 
 export async function discoverAgySessions({ limit = 50, filterPrefix = '', includeLs = true, env = process.env } = {}) {
-  const rootDir = resolveAgyRoot(env);
+  const rootDirs = resolveAgyRoots(env);
   const lsConvs = includeLs ? await listLiveConversations({ env }) : null;
   const lsMap = new Map();
   if (Array.isArray(lsConvs)) {
@@ -139,8 +177,9 @@ export async function discoverAgySessions({ limit = 50, filterPrefix = '', inclu
     }
   }
 
-  const found = [];
-  if (fs.existsSync(rootDir)) {
+  const foundById = new Map();
+  for (const rootDir of rootDirs) {
+    if (!fs.existsSync(rootDir)) continue;
     const entries = fs.readdirSync(rootDir, { withFileTypes: true });
     for (const d of entries) {
       if (!d.isDirectory()) continue;
@@ -158,16 +197,20 @@ export async function discoverAgySessions({ limit = 50, filterPrefix = '', inclu
         if (fs.lstatSync(path.join(rootDir, d.name)).isSymbolicLink()) continue;
         const st = fs.lstatSync(tPath);
         if (st.isSymbolicLink()) continue;
-        found.push({ id: d.name, mtimeMs: st.mtimeMs });
+        const prev = foundById.get(d.name);
+        if (!prev || st.mtimeMs > prev.mtimeMs) {
+          foundById.set(d.name, { id: d.name, rootDir, mtimeMs: st.mtimeMs });
+        }
       } catch {
         // Ignore unreadable entry
       }
     }
   }
 
+  const found = Array.from(foundById.values());
   found.sort((a, b) => b.mtimeMs - a.mtimeMs);
   return found.slice(0, Math.max(1, Number(limit) || 50)).map((f) => ({
-    ...buildAgyDescriptor(f.id, { env, lsMeta: lsMap.get(f.id) }),
+    ...buildAgyDescriptor(f.id, { env, lsMeta: lsMap.get(f.id), rootDir: f.rootDir }),
     mtimeMs: f.mtimeMs,
   }));
 }
