@@ -27,6 +27,59 @@ export function resolveClaudeRoot(env = process.env) {
   return path.join(os.homedir(), '.claude', 'projects');
 }
 
+export function resolveClaudeRoots(env = process.env) {
+  if (env.SESSION_MESH_CLAUDE_ROOT) {
+    return [path.resolve(env.SESSION_MESH_CLAUDE_ROOT)];
+  }
+  const seen = new Set();
+  const roots = [];
+  const pushRoot = (candidate) => {
+    const resolved = path.resolve(candidate);
+    const key = process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+    if (seen.has(key)) return;
+    seen.add(key);
+    roots.push(resolved);
+  };
+
+  pushRoot(path.join(os.homedir(), '.claude', 'projects'));
+
+  const poolDir = env.GREEN_POOL_DIR
+    ? path.resolve(env.GREEN_POOL_DIR)
+    : path.join(os.homedir(), '.cache', 'war-room');
+  const pooledAccountsDir = path.join(poolDir, 'claude-accounts');
+  if (fs.existsSync(pooledAccountsDir)) {
+    try {
+      const entries = fs
+        .readdirSync(pooledAccountsDir, { withFileTypes: true })
+        .filter((d) => d.isDirectory())
+        .sort((a, b) => a.name.localeCompare(b.name));
+      for (const entry of entries) {
+        const acctPath = path.join(pooledAccountsDir, entry.name);
+        if (fs.lstatSync(acctPath).isSymbolicLink()) continue;
+        const projPath = path.join(acctPath, 'projects');
+        if (!fs.existsSync(projPath)) continue;
+        if (fs.lstatSync(projPath).isSymbolicLink()) continue;
+        pushRoot(projPath);
+      }
+    } catch {
+      // ignore unreadable pool dir
+    }
+  }
+  return roots;
+}
+
+function derivePooledConfigDir(rootDir, env = process.env) {
+  const poolDir = env.GREEN_POOL_DIR
+    ? path.resolve(env.GREEN_POOL_DIR)
+    : path.join(os.homedir(), '.cache', 'war-room');
+  const accountsRoot = path.join(poolDir, 'claude-accounts');
+  const rel = path.relative(accountsRoot, path.resolve(rootDir));
+  if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) {
+    return path.dirname(path.resolve(rootDir));
+  }
+  return null;
+}
+
 export function getExcludeTerms(env = process.env) {
   const raw = String(env.SESSION_MESH_CLAUDE_EXCLUDE || '').trim();
   if (!raw) return [];
@@ -133,59 +186,66 @@ export function parseClaudeEntries(
 }
 
 export function discoverClaudeSessions({ limit = 50, filterPrefix = '', env = process.env } = {}) {
-  const rootDir = resolveClaudeRoot(env);
-  if (!fs.existsSync(rootDir)) return [];
+  const rootDirs = resolveClaudeRoots(env);
   const excludes = getExcludeTerms(env);
-  const found = [];
+  const byId = new Map();
 
-  let projectDirs = [];
-  try {
-    projectDirs = fs.readdirSync(rootDir, { withFileTypes: true });
-  } catch {
-    return [];
-  }
-
-  for (const proj of projectDirs) {
-    if (!proj.isDirectory()) continue;
-    if (isExcludedPath(proj.name, excludes)) continue;
-    const projPath = path.join(rootDir, proj.name);
+  for (const rootDir of rootDirs) {
+    if (!fs.existsSync(rootDir)) continue;
+    const configDir = derivePooledConfigDir(rootDir, env);
+    let projectDirs = [];
     try {
-      if (fs.lstatSync(projPath).isSymbolicLink()) continue;
-      const files = fs.readdirSync(projPath, { withFileTypes: true });
-      for (const f of files) {
-        if (!f.isFile() || !f.name.endsWith('.jsonl')) continue;
-        const externalId = f.name.slice(0, -'.jsonl'.length);
-        if (!VALID_ID_RE.test(externalId)) continue;
-        if (
-          filterPrefix &&
-          !externalId.toLowerCase().startsWith(filterPrefix.toLowerCase()) &&
-          !`${DRIVER_PREFIX}${externalId}`.toLowerCase().startsWith(filterPrefix.toLowerCase())
-        ) {
-          continue;
-        }
-        const sourcePath = path.join(projPath, f.name);
-        const st = fs.lstatSync(sourcePath);
-        if (st.isSymbolicLink()) continue;
-        found.push({
-          sessionId: `${DRIVER_PREFIX}${externalId}`,
-          driver: DRIVER_NAME,
-          externalId,
-          rootDir,
-          sourcePath,
-          title: '',
-          runState: 'IDLE',
-          workspace: '',
-          gitBranch: '',
-          mtimeMs: st.mtimeMs,
-          capabilities: CAPABILITIES,
-        });
-      }
+      projectDirs = fs.readdirSync(rootDir, { withFileTypes: true });
     } catch {
-      // Ignore unreadable directory/file
+      continue;
+    }
+
+    for (const proj of projectDirs) {
+      if (!proj.isDirectory()) continue;
+      if (isExcludedPath(proj.name, excludes)) continue;
+      const projPath = path.join(rootDir, proj.name);
+      try {
+        if (fs.lstatSync(projPath).isSymbolicLink()) continue;
+        const files = fs.readdirSync(projPath, { withFileTypes: true });
+        for (const f of files) {
+          if (!f.isFile() || !f.name.endsWith('.jsonl')) continue;
+          const externalId = f.name.slice(0, -'.jsonl'.length);
+          if (!VALID_ID_RE.test(externalId)) continue;
+          if (
+            filterPrefix &&
+            !externalId.toLowerCase().startsWith(filterPrefix.toLowerCase()) &&
+            !`${DRIVER_PREFIX}${externalId}`.toLowerCase().startsWith(filterPrefix.toLowerCase())
+          ) {
+            continue;
+          }
+          const sourcePath = path.join(projPath, f.name);
+          const st = fs.lstatSync(sourcePath);
+          if (st.isSymbolicLink()) continue;
+          const prev = byId.get(externalId);
+          if (!prev || st.mtimeMs > prev.mtimeMs) {
+            byId.set(externalId, {
+              sessionId: `${DRIVER_PREFIX}${externalId}`,
+              driver: DRIVER_NAME,
+              externalId,
+              rootDir,
+              configDir,
+              sourcePath,
+              title: '',
+              runState: 'IDLE',
+              workspace: '',
+              gitBranch: '',
+              mtimeMs: st.mtimeMs,
+              capabilities: CAPABILITIES,
+            });
+          }
+        }
+      } catch {
+        // Ignore unreadable directory/file
+      }
     }
   }
 
-  found.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  const found = [...byId.values()].sort((a, b) => b.mtimeMs - a.mtimeMs);
   return found.slice(0, Math.max(1, Number(limit) || 50));
 }
 
@@ -196,7 +256,9 @@ export function findClaudeDescriptor(externalId, { env = process.env } = {}) {
   const all = discoverClaudeSessions({ limit: 500, filterPrefix: externalId, env });
   const exact = all.find((d) => d.externalId === externalId);
   if (!exact) {
-    throw new Error(`Claude Code session '${externalId}' not found under ${resolveClaudeRoot(env)}`);
+    throw new Error(
+      `Claude Code session '${externalId}' not found under ${resolveClaudeRoots(env).join(', ')}`,
+    );
   }
   return exact;
 }
@@ -240,7 +302,7 @@ function resolveClaudeBin(env = process.env) {
 export async function promptClaudeSession(
   externalId,
   promptText,
-  { cwd = '', permissionMode = 'plan', timeoutSec = 180, env = process.env } = {},
+  { cwd = '', configDir = '', permissionMode = 'plan', timeoutSec = 180, env = process.env } = {},
 ) {
   if (!VALID_ID_RE.test(String(externalId || ''))) {
     throw new Error(`Invalid Claude Code session ID: '${externalId}'`);
@@ -251,6 +313,9 @@ export async function promptClaudeSession(
   }
   const bin = resolveClaudeBin(env);
   const validCwd = cwd && fs.existsSync(cwd) ? cwd : os.tmpdir();
+  const childEnv = configDir
+    ? { ...env, CLAUDE_CONFIG_DIR: path.resolve(configDir) }
+    : env;
   const args = [
     '-p',
     '--resume',
@@ -266,7 +331,7 @@ export async function promptClaudeSession(
   return new Promise((resolve, reject) => {
     const child = spawn(bin, args, {
       cwd: validCwd,
-      env,
+      env: childEnv,
       shell: false,
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe'],

@@ -20,6 +20,7 @@ import {
   discoverClaudeSessions,
   readClaudeIncremental,
   readClaudeSnapshot,
+  resolveClaudeRoots,
 } from '../src/drivers/claude-code.mjs';
 import {
   parseSessionRef,
@@ -395,6 +396,38 @@ test('antigravity resolveAgyRoots handles ACP app data dir, dedupe, and single-r
     assert.ok(snap.wrapped.includes(`<untrusted src="agy:${extId}"`));
   } finally {
     fs.rmSync(tmpAppData, { recursive: true, force: true });
+    fs.rmSync(tmpOverride, { recursive: true, force: true });
+  }
+});
+
+test('claude-code resolveClaudeRoots discovers pooled war-room account roots while keeping single-root override', () => {
+  const tmpPool = fs.mkdtempSync(path.join(os.tmpdir(), 'session-mesh-pool-'));
+  const tmpOverride = fs.mkdtempSync(path.join(os.tmpdir(), 'session-mesh-covr-'));
+  try {
+    const projDir = path.join(tmpPool, 'claude-accounts', 'acct-b', 'projects', 'proj-1');
+    fs.mkdirSync(projDir, { recursive: true });
+    const extId = 'pooled123-session-99';
+    fs.writeFileSync(
+      path.join(projDir, `${extId}.jsonl`),
+      JSON.stringify({ type: 'user', message: { content: 'Pooled War Room test' }, timestamp: '2026-12-23T18:00:00Z' }) + '\n',
+      'utf8',
+    );
+
+    const poolEnv = { GREEN_POOL_DIR: tmpPool };
+    const roots = resolveClaudeRoots(poolEnv);
+    const expectedPooledProj = path.resolve(tmpPool, 'claude-accounts', 'acct-b', 'projects');
+    assert.ok(roots.includes(path.resolve(os.homedir(), '.claude', 'projects')));
+    assert.ok(roots.includes(expectedPooledProj));
+
+    const found = discoverClaudeSessions({ filterPrefix: extId, env: poolEnv });
+    assert.equal(found.length, 1);
+    assert.equal(found[0].sessionId, `claude:${extId}`);
+    assert.equal(found[0].configDir, path.resolve(tmpPool, 'claude-accounts', 'acct-b'));
+
+    const isolated = resolveClaudeRoots({ SESSION_MESH_CLAUDE_ROOT: tmpOverride, GREEN_POOL_DIR: tmpPool });
+    assert.deepEqual(isolated, [path.resolve(tmpOverride)]);
+  } finally {
+    fs.rmSync(tmpPool, { recursive: true, force: true });
     fs.rmSync(tmpOverride, { recursive: true, force: true });
   }
 });

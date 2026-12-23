@@ -98,11 +98,22 @@ export async function resolveSessionDescriptor(ref, { client = null, includeLs =
         };
       }
       if (r.driver === 'claude-code') {
+        let rootDir = claude.resolveClaudeRoot(env);
+        if (r.source_path) {
+          const srcLower = String(r.source_path).toLowerCase();
+          for (const candidate of claude.resolveClaudeRoots(env)) {
+            const cLower = candidate.toLowerCase();
+            if (srcLower.startsWith(cLower)) {
+              rootDir = candidate;
+              break;
+            }
+          }
+        }
         return {
           sessionId: r.session_id,
           driver: r.driver,
           externalId: r.external_id,
-          rootDir: claude.resolveClaudeRoot(env),
+          rootDir,
           sourcePath: r.source_path,
           workspace: r.workspace,
           title: r.title,
@@ -156,6 +167,7 @@ export async function promptDriverSession(descriptor, promptText, opts = {}) {
   if (descriptor.driver === 'claude-code') {
     return claude.promptClaudeSession(descriptor.externalId, promptText, {
       cwd: opts.cwd || descriptor.workspace || '',
+      configDir: opts.configDir || descriptor.configDir || '',
       permissionMode: opts.permissionMode || 'plan',
       timeoutSec: opts.timeoutSec || 180,
       env: opts.env || process.env,

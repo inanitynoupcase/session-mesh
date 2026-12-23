@@ -196,7 +196,8 @@ async function cmdDoctor(flags) {
   const agyRoots = agyDriver.resolveAgyRoots();
   const existingAgyRoots = agyRoots.filter((r) => fs.existsSync(r));
   const isAcp = Boolean(process.env.ANTIGRAVITY_APP_DATA_DIR && !process.env.ANTIGRAVITY_CSRF_TOKEN);
-  const claudeRoot = claudeDriver.resolveClaudeRoot();
+  const claudeRoots = claudeDriver.resolveClaudeRoots();
+  const existingClaudeRoots = claudeRoots.filter((r) => fs.existsSync(r));
   const pgConfigured = hasPgConfig();
   let pgStatus = { configured: pgConfigured, reachable: false, migrations: [], error: null };
 
@@ -249,7 +250,8 @@ async function cmdDoctor(flags) {
         lsCount: Array.isArray(lsConvs) ? lsConvs.length : 0,
       },
       claudeCode: {
-        rootExists: fs.existsSync(claudeRoot),
+        rootExists: existingClaudeRoots.length > 0,
+        roots: existingClaudeRoots,
         cliAvailable: claudeBinRes.status === 0,
         cliVersion: claudeBinRes.status === 0 ? String(claudeBinRes.stdout || '').trim() : null,
       },
@@ -260,7 +262,7 @@ async function cmdDoctor(flags) {
     `Node       : ${report.node} (${report.platform})`,
     `PG17       : configured=${pgStatus.configured} reachable=${pgStatus.reachable}${pgStatus.serverVersion ? ` v${pgStatus.serverVersion}` : ''}${pgStatus.migrations.length ? ` migrations=[${pgStatus.migrations.join(',')}]` : ''}${pgStatus.error ? ` err=${pgStatus.error}` : ''}`,
     `Antigravity: root=${report.drivers.antigravity.rootExists} (${existingAgyRoots.length} root(s), runtime=${report.drivers.antigravity.runtime}) lsLive=${report.drivers.antigravity.lsLiveReachable} (${report.drivers.antigravity.lsCount} tabs)`,
-    `Claude Code: root=${report.drivers.claudeCode.rootExists} cli=${report.drivers.claudeCode.cliAvailable}${report.drivers.claudeCode.cliVersion ? ` (${report.drivers.claudeCode.cliVersion})` : ''}`,
+    `Claude Code: root=${report.drivers.claudeCode.rootExists} (${existingClaudeRoots.length} root(s)) cli=${report.drivers.claudeCode.cliAvailable}${report.drivers.claudeCode.cliVersion ? ` (${report.drivers.claudeCode.cliVersion})` : ''}`,
   ]);
 }
 
