@@ -1,0 +1,5 @@
+{
+  "commands": ["npm run test:unit"],
+  "timeoutSec": 20,
+  "maxRetries": 2
+}
